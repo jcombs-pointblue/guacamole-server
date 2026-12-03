@@ -300,10 +300,10 @@ enum RDP_ARGS_IDX {
     IDX_SECURITY,
 
     /**
-     * The authentication package to use based on the underlying FreeRDP support
-     * for alternatives to NTML. Currently FreeRDP2 only supports NTLM, while
-     * FreeRDP3 introduces support for Kerberos and continues to support NTLM.
-     * The default is to negotiate between guacd and the remote server.
+     * The authentication package to use for NLA: "ntlm", "kerberos", or
+     * blank to let FreeRDP negotiate with the remote server. Selecting a
+     * package requires FreeRDP 3.x; with FreeRDP 2.x only NTLM is available
+     * and this parameter is ignored.
      */
     IDX_AUTH_PKG,
 
@@ -315,9 +315,11 @@ enum RDP_ARGS_IDX {
     IDX_KDC_URL,
 
     /**
-     * When kerberos authentication is in use, the path to the kerberos ticket
-     * cache, relative to GUACAMOLE_HOME. If not specified, the default system
-     * cache of the underlying system on which guacd is running will be used.
+     * When kerberos authentication is in use, the Kerberos credential cache
+     * to use, as understood by the Kerberos library on the system running
+     * guacd (for example, "FILE:/path/to/krb5cc"). The value is passed to
+     * FreeRDP unaltered. If not specified, the default credential cache of
+     * the system running guacd will be used.
      */
     IDX_KERBEROS_CACHE,
 
@@ -867,7 +869,7 @@ guac_rdp_settings* guac_rdp_parse_args(guac_user* user,
         settings->security_mode = GUAC_SECURITY_ANY;
     }
 
-    /* Use kerberos authentication */
+    /* Authentication package (NTLM / Kerberos) */
     if (strcmp(argv[IDX_AUTH_PKG], "kerberos") == 0) {
         guac_user_log(user, GUAC_LOG_INFO, "Authentication package: Kerberos");
         settings->auth_pkg = GUAC_AUTH_PKG_KERBEROS;
@@ -879,7 +881,7 @@ guac_rdp_settings* guac_rdp_parse_args(guac_user* user,
     }
 
     else {
-        guac_user_log(user, GUAC_LOG_INFO, "No authentication package requested, defaulting to negotiate.");
+        guac_user_log(user, GUAC_LOG_DEBUG, "No authentication package requested, defaulting to negotiate.");
         settings->auth_pkg = GUAC_AUTH_PKG_ANY;
     }
 
@@ -1594,6 +1596,79 @@ int guac_rdp_get_depth(freerdp* rdp) {
 #endif
 }
 
+/**
+ * Applies the authentication package (NTLM / Kerberos) settings from the
+ * given guac_rdp_settings to the given FreeRDP settings. Selecting an
+ * authentication package requires FreeRDP 3.x. If the version of FreeRDP in
+ * use does not support it, any related parameters are ignored and a warning
+ * is logged.
+ *
+ * @param client
+ *     The guac_client associated with the RDP connection, used for logging.
+ *
+ * @param guac_settings
+ *     The guac_rdp_settings containing the requested authentication package,
+ *     KDC URL, and Kerberos credential cache.
+ *
+ * @param rdp_settings
+ *     The FreeRDP settings structure to modify.
+ */
+static void guac_rdp_push_auth_package(guac_client* client,
+        guac_rdp_settings* guac_settings, rdpSettings* rdp_settings) {
+
+#ifdef HAVE_FREERDP_AUTHENTICATION_PACKAGE_LIST
+    const char* package_list = NULL;
+
+    switch (guac_settings->auth_pkg) {
+
+        /* Restrict NLA to NTLM */
+        case GUAC_AUTH_PKG_NTLM:
+            package_list = "ntlm,!kerberos";
+            break;
+
+        /* Restrict NLA to Kerberos */
+        case GUAC_AUTH_PKG_KERBEROS:
+            package_list = "!ntlm,kerberos";
+            break;
+
+        /* Leave FreeRDP's default negotiation untouched */
+        case GUAC_AUTH_PKG_ANY:
+            break;
+
+    }
+
+    if (package_list != NULL)
+        freerdp_settings_set_string(rdp_settings,
+                FreeRDP_AuthenticationPackageList, package_list);
+
+    if (guac_settings->kdc_url != NULL)
+        freerdp_settings_set_string(rdp_settings, FreeRDP_KerberosKdcUrl,
+                guac_settings->kdc_url);
+
+    if (guac_settings->kerberos_cache != NULL)
+        freerdp_settings_set_string(rdp_settings, FreeRDP_KerberosCache,
+                guac_settings->kerberos_cache);
+
+    /* Kerberos only works if FreeRDP itself was built with Kerberos support */
+    if (guac_settings->auth_pkg == GUAC_AUTH_PKG_KERBEROS) {
+        const char* build_config = freerdp_get_build_config();
+        if (build_config != NULL && strstr(build_config, "WITH_KRB5=ON") == NULL)
+            guac_client_log(client, GUAC_LOG_WARNING, "Kerberos "
+                    "authentication was requested, but FreeRDP does not "
+                    "appear to have been built with Kerberos support "
+                    "(WITH_KRB5). Authentication will likely fail.");
+    }
+#else
+    if (guac_settings->auth_pkg != GUAC_AUTH_PKG_ANY
+            || guac_settings->kdc_url != NULL
+            || guac_settings->kerberos_cache != NULL)
+        guac_client_log(client, GUAC_LOG_WARNING, "The \"auth-pkg\", "
+                "\"kdc-url\", and \"kerberos-cache\" parameters require "
+                "FreeRDP 3.x and will be ignored.");
+#endif
+
+}
+
 void guac_rdp_push_settings(guac_client* client,
         guac_rdp_settings* guac_settings, freerdp* rdp) {
 
@@ -1764,28 +1839,8 @@ void guac_rdp_push_settings(guac_client* client,
 
     }
 
-    /* Set the authentication package to use. */
-    switch(guac_settings->auth_pkg) {
-
-        case GUAC_AUTH_PKG_NTLM:
-            freerdp_settings_set_string(rdp_settings, FreeRDP_AuthenticationPackageList, "ntlm,!kerberos");
-            break;
-
-        case GUAC_AUTH_PKG_KERBEROS:
-            freerdp_settings_set_string(rdp_settings, FreeRDP_AuthenticationPackageList, "!ntlm,kerberos");
-            break;
-
-        case GUAC_AUTH_PKG_ANY:
-            freerdp_settings_set_string(rdp_settings, FreeRDP_AuthenticationPackageList, "ntlm,kerberos");
-            break;
-
-    }
-
-    if (guac_settings->kdc_url != NULL)
-        freerdp_settings_set_string(rdp_settings, FreeRDP_KerberosKdcUrl, guac_strdup(guac_settings->kdc_url));
-
-    if (guac_settings->kerberos_cache != NULL)
-        freerdp_settings_set_string(rdp_settings, FreeRDP_KerberosCache, guac_strdup(guac_settings->kerberos_cache));
+    /* Authentication package (NTLM / Kerberos) */
+    guac_rdp_push_auth_package(client, guac_settings, rdp_settings);
 
     /* Security */
     freerdp_settings_set_bool(rdp_settings, FreeRDP_Authentication, !guac_settings->disable_authentication);
@@ -2025,28 +2080,8 @@ void guac_rdp_push_settings(guac_client* client,
 
     }
 
-    /* Set the authentication package preferences */
-    switch(guac_settings->auth_pkg) {
-        
-        case GUAC_AUTH_PKG_NTLM:
-            rdp_settings->AuthenticationPackageList = "ntlm,!kerberos";
-            break;
-        
-        case GUAC_AUTH_PKG_KERBEROS:
-            rdp_settings->AuthenticationPackageList = "!ntlm,kerberos";
-            break;
-
-        case GUAC_AUTH_PKG_ANY:
-            rdp_settings->AuthenticationPackageList = "ntlm,kerberos";
-            break;
-
-    }
-
-    /* Kerberos KDC URL */
-    rdp_settings->KerberosKdcUrl = guac_strdup(guac_settings->kdc_url);
-
-    /* Kerberos ticket cache */
-    rdp_settings->KerberosCache = guac_strdup(guac_settings->kerberos_cache);
+    /* Authentication package (NTLM / Kerberos) */
+    guac_rdp_push_auth_package(client, guac_settings, rdp_settings);
 
     /* Security */
     rdp_settings->Authentication = !guac_settings->disable_authentication;

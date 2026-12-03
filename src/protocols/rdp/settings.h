@@ -125,7 +125,8 @@ typedef enum guac_rdp_security {
 } guac_rdp_security;
 
 /**
- * The authentication packages supported by freerdp and thus guacd.
+ * The NLA authentication packages that may be requested from FreeRDP.
+ * Selecting a specific package requires FreeRDP 3.x.
  */
 typedef enum guac_rdp_auth_package {
 
@@ -143,8 +144,9 @@ typedef enum guac_rdp_auth_package {
     GUAC_AUTH_PKG_KERBEROS,
 
     /**
-     * Allow guacd and the server to negotiatoin without preferring one or the
-     * other.
+     * Allow guacd and the server to negotiate without preferring one or the
+     * other. This is the default, and leaves FreeRDP's own default behavior
+     * unchanged.
      */
     GUAC_AUTH_PKG_ANY
 
@@ -333,9 +335,9 @@ typedef struct guac_rdp_settings {
     char* kdc_url;
 
     /**
-     * When using kerberos-based authentication, the location of the kerberos
-     * ticket cache to use, relative to GUACAMOLE_HOME, if the system-level
-     * cache file should not be used.
+     * When using kerberos-based authentication, the Kerberos credential cache
+     * to use (passed to FreeRDP unaltered), if the system-level default
+     * credential cache should not be used.
      */
     char* kerberos_cache;
 

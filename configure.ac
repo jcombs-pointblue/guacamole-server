@@ -1142,6 +1142,14 @@ fi
 
 if test "x${have_freerdp}" = "xyes"
 then
+    AC_CHECK_DECL([FreeRDP_AuthenticationPackageList],
+                  [AC_DEFINE([HAVE_FREERDP_AUTHENTICATION_PACKAGE_LIST],,
+                             [Defined if FreeRDP supports selecting the authentication package (NTLM/Kerberos)])],,
+                  [#include <freerdp/settings.h>])
+fi
+
+if test "x${have_freerdp}" = "xyes"
+then
     AC_MSG_CHECKING([whether freerdp structs have a context])
     AC_COMPILE_IFELSE([AC_LANG_SOURCE([[
         #include <freerdp/freerdp.h>
